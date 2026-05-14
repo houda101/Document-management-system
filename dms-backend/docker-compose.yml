@@ -1,0 +1,180 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# DMS Full-Stack  –  docker compose up -d
+# ─────────────────────────────────────────────────────────────────────────────
+#
+#  Ports exposed on localhost:
+#    8080  API Gateway  (single entry point for the React frontend)
+#    8081  Document Service  (internal)
+#    8082  Comment Service   (internal)
+#    8084  AI Service        (internal, Kafka consumer + REST)
+#    5432  PostgreSQL
+#    9000  MinIO S3 API
+#    9001  MinIO Console  → http://localhost:9001  (minioadmin / minioadmin)
+#    9092  Kafka
+#    8888  Kafka UI         → http://localhost:8888
+#
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+
+  # ── Infrastructure ─────────────────────────────────────────────────────────
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB:       dms
+      POSTGRES_USER:     dms
+      POSTGRES_PASSWORD: dms
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./kafka/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dms"]
+      interval: 5s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER:     minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - minio_data:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      retries: 5
+
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+        mc alias set local http://minio:9000 minioadmin minioadmin &&
+        mc mb --ignore-existing local/dms-documents &&
+        mc anonymous set download local/dms-documents
+      "
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.0
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME:   2000
+    healthcheck:
+      test: ["CMD-SHELL", "echo ruok | nc localhost 2181"]
+      interval: 10s
+      retries: 5
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:9092 --list"]
+      interval: 15s
+      retries: 10
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_CLUSTERS_0_NAME:            local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    ports:
+      - "8888:8080"
+
+  # ── Microservices ───────────────────────────────────────────────────────────
+
+  gateway:
+    build: ./gateway
+    ports:
+      - "8080:8080"
+    environment:
+      JWT_SECRET:             supersecret-change-in-prod
+      DOCUMENT_SERVICE_URL:   http://document-service:8081
+      COMMENT_SERVICE_URL:    http://comment-service:8082
+      AI_SERVICE_URL:         http://ai-service:8084
+    depends_on:
+      - document-service
+      - comment-service
+      - ai-service
+    restart: unless-stopped
+
+  document-service:
+    build: ./document-service
+    ports:
+      - "8081:8081"
+    environment:
+      DATABASE_URL:          postgresql://dms:dms@postgres:5432/dms
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      S3_BUCKET:             dms-documents
+      S3_ENDPOINT:           http://minio:9000
+      AWS_ACCESS_KEY_ID:     minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+      AWS_REGION:            us-east-1
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  comment-service:
+    build: ./comment-service
+    ports:
+      - "8082:8082"
+    environment:
+      DATABASE_URL: postgresql://dms:dms@postgres:5432/dms
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  ai-service:
+    build: ./ai-service
+    ports:
+      - "8084:8084"
+    environment:
+      DATABASE_URL:            postgresql://dms:dms@postgres:5432/dms
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      S3_BUCKET:               dms-documents
+      S3_ENDPOINT:             http://minio:9000
+      AWS_ACCESS_KEY_ID:       minioadmin
+      AWS_SECRET_ACCESS_KEY:   minioadmin
+      OPENAI_API_KEY:          ${OPENAI_API_KEY:-}   # set in .env file
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  minio_data:

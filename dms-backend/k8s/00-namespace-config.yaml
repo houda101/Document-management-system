@@ -1,0 +1,34 @@
+# ── Namespace ──────────────────────────────────────
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dms
+---
+# ── Shared ConfigMap ───────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dms-config
+  namespace: dms
+data:
+  KAFKA_BOOTSTRAP_SERVERS: "kafka-service:9092"
+  S3_BUCKET: "dms-documents"
+  S3_ENDPOINT: "http://minio-service:9000"
+  AWS_REGION: "us-east-1"
+  DOCUMENT_SERVICE_URL: "http://document-service:8081"
+  COMMENT_SERVICE_URL:  "http://comment-service:8082"
+  AI_SERVICE_URL:       "http://ai-service:8084"
+---
+# ── Secrets (base64 – replace with real values or use Vault/SealedSecrets) ──
+apiVersion: v1
+kind: Secret
+metadata:
+  name: dms-secrets
+  namespace: dms
+type: Opaque
+stringData:
+  DATABASE_URL:          "postgresql://dms:dms@postgres-service:5432/dms"
+  AWS_ACCESS_KEY_ID:     "minioadmin"
+  AWS_SECRET_ACCESS_KEY: "minioadmin"
+  JWT_SECRET:            "supersecret-change-in-prod"
+  OPENAI_API_KEY:        ""   # <-- fill in your key

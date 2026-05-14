@@ -1,0 +1,108 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: dms
+spec:
+  serviceName: postgres-service
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: dms
+            - name: POSTGRES_USER
+              value: dms
+            - name: POSTGRES_PASSWORD
+              value: dms
+          volumeMounts:
+            - name: postgres-storage
+              mountPath: /var/lib/postgresql/data
+            - name: init-sql
+              mountPath: /docker-entrypoint-initdb.d
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "dms"]
+            initialDelaySeconds: 10
+            periodSeconds: 5
+      volumes:
+        - name: init-sql
+          configMap:
+            name: postgres-init-sql
+  volumeClaimTemplates:
+    - metadata:
+        name: postgres-storage
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-service
+  namespace: dms
+spec:
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
+  clusterIP: None
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init-sql
+  namespace: dms
+data:
+  init.sql: |
+    CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
+    CREATE TABLE IF NOT EXISTS documents (
+        id          TEXT PRIMARY KEY,
+        title       TEXT        NOT NULL,
+        category    TEXT        NOT NULL,
+        department  TEXT        NOT NULL,
+        owner       TEXT        NOT NULL,
+        size        TEXT        NOT NULL,
+        s3_key      TEXT        NOT NULL,
+        s3_url      TEXT        NOT NULL,
+        tags        TEXT[]      DEFAULT '{}',
+        version     INTEGER     DEFAULT 1,
+        status      TEXT        DEFAULT 'draft'
+                                CHECK (status IN ('draft','published','review')),
+        created_at  TIMESTAMPTZ DEFAULT NOW(),
+        updated_at  TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS comments (
+        id           TEXT PRIMARY KEY,
+        document_id  TEXT        NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        user_name    TEXT        NOT NULL,
+        user_avatar  TEXT        NOT NULL DEFAULT '',
+        text         TEXT        NOT NULL,
+        resolved     BOOLEAN     DEFAULT FALSE,
+        created_at   TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS ai_results (
+        id           TEXT PRIMARY KEY,
+        document_id  TEXT        NOT NULL,
+        result_type  TEXT        NOT NULL,
+        result       TEXT        NOT NULL,
+        created_at   TIMESTAMPTZ DEFAULT NOW(),
+        UNIQUE (document_id, result_type)
+    );
